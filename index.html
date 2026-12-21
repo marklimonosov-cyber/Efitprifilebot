@@ -291,12 +291,22 @@ button{cursor:pointer}
 <script>
 const $=id=>document.getElementById(id), tg=window.Telegram&&Telegram.WebApp;
 const user=(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user)||{};
+if(tg){try{tg.ready();tg.expand();}catch(e){}}
 const main=['first_name','last_name','username','bio'], local=['birthday','city','country'];
 let old={}, photo=null, rights={}, timer, splashRunId=0, appReady=false;
 
 function splashRun(){
   const run=++splashRunId;
   cancelAnimationFrame(timer);
+  // A slow or unreachable API must never leave the loading screen over the app.
+  setTimeout(()=>{
+    if(run===splashRunId){
+      appReady=true;
+      $('splash').style.opacity=0;
+      $('splash').style.pointerEvents='none';
+      setTimeout(()=>{if(run===splashRunId)$('splash').hidden=true},450);
+    }
+  },9000);
   $('splash').hidden=false;
   $('splash').style.opacity=1;
   $('fill').style.width='0%';
@@ -333,16 +343,22 @@ async function api(body){
     throw new Error('Открой приложение через Telegram');
   }
 
-  const r = await fetch('/api', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      initData: tg.initData,
-      ...body
-    })
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(()=>controller.abort(),12000);
+  let r;
+  try {
+    r = await fetch('/api', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      signal: controller.signal,
+      body: JSON.stringify({initData: tg.initData, ...body})
+    });
+  } catch(e) {
+    if(e.name==='AbortError') throw new Error('Сервер не ответил за 12 секунд.');
+    throw new Error('Нет соединения с сервером: '+e.message);
+  } finally {
+    clearTimeout(timeout);
+  }
 
   const j = await r.json().catch(() => {
     throw new Error('Сервер вернул некорректный ответ');
