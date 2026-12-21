@@ -519,7 +519,10 @@ $('chSave').onclick=()=>{const channel=$('ch').value.trim().replace(/^(https?:\/
   const title=$('chTitle').value.trim(),about=$('chAbout').value.trim();
   if(channel.length<5)return say('Укажите юзернейм канала.');
   if(!title&&!about&&!chPhoto)return say('Заполните название, описание или выберите фото.');
-  store('ch',channel);act({action:'channel',channel,title,about,photo:chPhoto},'Канал изменён.')};
+  store('ch',channel);say('Сохраняю изменения канала…');api({action:'channel',channel,title,about,photo:chPhoto}).then(r=>{
+    chPhoto=null;
+    say(r.errors&&r.errors.length?'Часть изменений не применена:\\n'+r.errors.join('\\n'):'Канал обновлён.');
+  }).catch(e=>say('Не удалось изменить канал: '+e.message));};
 $('mail').onclick=()=>{const u='https://mail.google.com/mail/?view=cm&to='+M;tg&&tg.initData?tg.openLink(u):window.open(u)};
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText(M);$('copy').textContent='Скопировано'}catch(e){$('copy').textContent='Выделите адрес выше'}};
 const card=$('card3d');
@@ -563,19 +566,10 @@ const covers=group('Готовая шапка');
   b.style.background=`linear-gradient(135deg,${x},${y})`;b.style.color='#fff';covers.append(b)});
 $('reset').onclick=()=>{for(const [k,[,o]] of Object.entries(deco))setDeco(k,Object.keys(o)[k==='size'?1:0])};
 let dialog=null,busy=false;
-async function dialogs(){
-  if($('p-chats').hidden||busy)return;busy=true;const id=dialog;
-  try{
-    if(id){const r=await api({action:'messages',chat:id});if(id!==dialog)return;
-      const box=$('dMsgs'),end=box.scrollHeight-box.scrollTop-box.clientHeight<40;
-      box.replaceChildren(...r.messages.map(m=>{const p=document.createElement('p');p.textContent=m.text;p.className=m.out?'out':'';return p}));
-      if(end)box.scrollTop=box.scrollHeight;
-    }else{const r=await api({action:'dialogs'});
-      $('dList').replaceChildren(...r.dialogs.map(d=>btn(d.name+': '+d.last,()=>{dialog=d.id;$('dName').textContent=d.name;$('dMsgs').replaceChildren();$('dList').hidden=true;$('dView').hidden=false;setTimeout(dialogs)})));
-      $('dNote').textContent=r.dialogs.length?'':'Пока пусто. Здесь появятся сообщения, пришедшие после подключения бота.';
-    }
-  }catch(e){$('dNote').textContent='Диалоги недоступны: '+e.message}
-  finally{busy=false}
+function dialogs(){
+  if($('p-chats').hidden)return;
+  $('dNote').textContent='Telegram не предоставляет боту доступ ко всему списку ваших личных диалогов. Здесь можно хранить ссылки на чаты и каналы ниже. Управление профилем и остальные разделы работают отдельно.';
+  $('dList').replaceChildren();
 }
 $('dBack').onclick=()=>{dialog=null;$('dView').hidden=true;$('dList').hidden=false;dialogs()};
 $('dForm').onsubmit=async e=>{e.preventDefault();const text=$('dText').value.trim(),chat=dialog;if(!text||!chat)return;
@@ -583,7 +577,7 @@ $('dForm').onsubmit=async e=>{e.preventDefault();const text=$('dText').value.tri
   try{await api({action:'send',chat,text});$('dText').value='';$('dNote').textContent='';dialogs()}catch(x){$('dNote').textContent='Не отправлено: '+x.message}
   b.disabled=false};
 $('tabs').addEventListener('click',()=>setTimeout(dialogs));
-setInterval(dialogs,4000);
+// Не опрашиваем несуществующий API диалогов в фоне.
 const look=$('p-look');
 [...look.querySelectorAll(':scope>h3,#deco>h3')].forEach(h=>{
   const box=h.nextElementSibling,sec=document.createElement('section'),now=document.createElement('p');
