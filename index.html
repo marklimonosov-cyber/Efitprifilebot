@@ -208,7 +208,7 @@ button{cursor:pointer}
 
 <script>
 const $=id=>document.getElementById(id), tg=window.Telegram&&Telegram.WebApp;
-const user=(tg&&tg.initDataUnsafe.user)||{};
+const user=(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user)||{};
 const main=['first_name','last_name','username','bio'], local=['birthday','city','country'];
 let old={}, photo=null, rights={}, timer;
 
