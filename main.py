@@ -233,6 +233,63 @@ async def telegram_webhook(request: Request):
     return {"ok": True}
 
 
+
+
+def decode_data_url(value: str):
+    import base64
+    if not isinstance(value, str) or not value.startswith("data:image/") or ";base64," not in value:
+        raise ValueError("Фото должно быть загружено из приложения в формате изображения.")
+    header, encoded = value.split(",", 1)
+    mime = header[5:].split(";", 1)[0].lower()
+    if mime not in {"image/jpeg", "image/png", "image/webp"}:
+        raise ValueError("Поддерживаются JPG, PNG и WebP.")
+    raw = base64.b64decode(encoded, validate=True)
+    if len(raw) > 10 * 1024 * 1024:
+        raise ValueError("Изображение слишком большое (максимум 10 МБ).")
+    ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}[mime]
+    return raw, mime, ext
+
+
+def telegram_upload_sync(method: str, payload: dict, field: str, raw: bytes, mime: str, filename: str):
+    import uuid
+    boundary = "----MoiProfil" + uuid.uuid4().hex
+    chunks = []
+    for key, value in payload.items():
+        chunks.extend([
+            f"--{boundary}\r\n".encode(),
+            f'Content-Disposition: form-data; name="{key}"\r\n\r\n'.encode(),
+            (str(value).lower() if isinstance(value, bool) else str(value)).encode(),
+            b"\r\n",
+        ])
+    chunks.extend([
+        f"--{boundary}\r\n".encode(),
+        f'Content-Disposition: form-data; name="{field}"; filename="{filename}"\r\n'.encode(),
+        f"Content-Type: {mime}\r\n\r\n".encode(),
+        raw, b"\r\n",
+        f"--{boundary}--\r\n".encode(),
+    ])
+    req = URLRequest(
+        f"https://api.telegram.org/bot{BOT_TOKEN}/{method}",
+        data=b"".join(chunks),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    with urlopen(req, timeout=45) as response:
+        result = json.loads(response.read().decode("utf-8"))
+    if not result.get("ok"):
+        raise RuntimeError(result.get("description", "Telegram Bot API error"))
+    return result.get("result")
+
+
+async def telegram_upload(method: str, payload: dict, field: str, raw: bytes, mime: str, filename: str):
+    return await asyncio.to_thread(telegram_upload_sync, method, payload, field, raw, mime, filename)
+
+
+def require_business_right(connection: dict, *names: str):
+    rights = connection.get("rights") or {}
+    if not any(rights.get(name) for name in names):
+        raise HTTPException(403, "У бота нет нужного разрешения Telegram Business. Переподключите бота и выдайте соответствующее право.")
+
+
 @app.post("/api")
 async def api(request: Request):
     try:
@@ -271,11 +328,96 @@ async def api(request: Request):
             },
         }
 
-    if action in {"save", "removePhoto", "story", "channel", "dialogs", "messages", "send"}:
-        raise HTTPException(
-            501,
-            "Подключение Business распознано, но выполнение этой операции ещё не реализовано.",
+    user_id = user.get("id")
+    connection = get_connection(user_id) if user_id else None
+    if not connection:
+        raise HTTPException(403, "Telegram Business не подключён или соединение отключено.")
+    cid = connection["connection_id"]
+
+    if action == "save":
+        changes = body.get("changes") or {}
+        done, errors = [], []
+        allowed = {"first_name", "last_name", "username", "bio", "photo"}
+        for key in changes:
+            if key not in allowed:
+                errors.append(f"{key}: неизвестное поле")
+        name_changed = "first_name" in changes or "last_name" in changes
+        if name_changed:
+            try:
+                require_business_right(connection, "can_change_name", "can_edit_name")
+                first = str(changes.get("first_name", "")).strip()
+                last = str(changes.get("last_name", "")).strip()
+                if not first or len(first) > 64 or len(last) > 64:
+                    raise ValueError("Имя должно содержать 1–64 символа, фамилия — до 64.")
+                await telegram_call("setBusinessAccountName", {
+                    "business_connection_id": cid, "first_name": first, "last_name": last
+                })
+                done.extend([k for k in ("first_name", "last_name") if k in changes])
+            except Exception as e:
+                errors.append("Имя и фамилия: " + str(e))
+        if "username" in changes:
+            try:
+                require_business_right(connection, "can_change_username", "can_edit_username")
+                username = str(changes["username"]).strip().lstrip("@")
+                if len(username) > 32:
+                    raise ValueError("Юзернейм не может быть длиннее 32 символов.")
+                await telegram_call("setBusinessAccountUsername", {
+                    "business_connection_id": cid, "username": username
+                })
+                done.append("username")
+            except Exception as e:
+                errors.append("Юзернейм: " + str(e))
+        if "bio" in changes:
+            try:
+                require_business_right(connection, "can_change_bio", "can_edit_bio")
+                bio = str(changes["bio"]).strip()
+                if len(bio) > 140:
+                    raise ValueError("Описание профиля должно быть не длиннее 140 символов.")
+                await telegram_call("setBusinessAccountBio", {
+                    "business_connection_id": cid, "bio": bio
+                })
+                done.append("bio")
+            except Exception as e:
+                errors.append("О себе: " + str(e))
+        if "photo" in changes:
+            try:
+                require_business_right(connection, "can_edit_profile_photo")
+                raw, mime, ext = decode_data_url(changes["photo"])
+                await telegram_upload(
+                    "setBusinessAccountProfilePhoto",
+                    {"business_connection_id": cid,
+                     "photo": json.dumps({"type": "static", "photo": "attach://profile_photo"})},
+                    "profile_photo", raw, mime, "profile." + ext
+                )
+                done.append("photo")
+            except Exception as e:
+                errors.append("Аватарка: " + str(e))
+        return {"done": done, "errors": errors}
+
+    if action == "removePhoto":
+        require_business_right(connection, "can_edit_profile_photo")
+        await telegram_call("removeBusinessAccountProfilePhoto", {
+            "business_connection_id": cid
+        })
+        return {"ok": True}
+
+    if action == "story":
+        require_business_right(connection, "can_manage_stories")
+        raw, mime, ext = decode_data_url(body.get("photo", ""))
+        if mime not in {"image/jpeg", "image/png"}:
+            raise HTTPException(400, "Для истории Telegram требуется JPG или PNG.")
+        await telegram_upload(
+            "postStory",
+            {"business_connection_id": cid, "content": json.dumps({
+                "type": "photo", "photo": "attach://story_photo"
+            }), "active_period": 86400},
+            "story_photo", raw, mime, "story." + ext
         )
+        return {"ok": True}
+
+    if action in {"channel", "dialogs", "messages", "send"}:
+        raise HTTPException(501, "Эта функция пока не подключена к Telegram API. Изменение профиля и аватарки уже обрабатывается отдельно.")
+
 
     raise HTTPException(400, "Неизвестная команда приложения.")
 
