@@ -504,15 +504,11 @@ look.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)retur
   setTimeout(refresh)});
 $('tabs').addEventListener('click',()=>setTimeout(refresh));
 splashRun();
-console.log('ПРОВЕРКА: скрипт дошёл до запуска');
-$('status').textContent='ПРОВЕРКА: JAVASCRIPT ЗАПУСТИЛСЯ';
 
 load().then(()=>{
-load().then(()=>{
-  console.log('ПРОВЕРКА: загрузка завершена');
   showDate();
-  if(!$('username').value.trim())
+  if(!$('username').value.trim()){
     $('status').textContent='⚠️ СНАЧАЛА УКАЖИТЕ ЮЗЕРНЕЙМ!\n'+$('status').textContent;
-}).catch(e=>{
-  console.error('ОШИБКА LOAD:',e);
+  }
 });
+</script></body></html>
