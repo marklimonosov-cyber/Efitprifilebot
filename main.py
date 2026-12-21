@@ -320,7 +320,7 @@ async def api(request: Request):
                 "can_edit_name": bool(rights.get("can_change_name")),
                 "can_edit_username": bool(rights.get("can_change_username")),
                 "can_edit_bio": bool(rights.get("can_change_bio")),
-                "can_edit_profile_photo": bool(rights.get("can_edit_profile_photo")),
+                "can_edit_profile_photo": bool(rights.get("can_change_profile_photo")),
                 "can_reply": bool(rights.get("can_reply")),
                 "can_read_messages": bool(rights.get("can_read_messages")),
                 "can_delete_sent_messages": bool(rights.get("can_delete_sent_messages")),
@@ -381,7 +381,7 @@ async def api(request: Request):
                 errors.append("О себе: " + str(e))
         if "photo" in changes:
             try:
-                require_business_right(connection, "can_edit_profile_photo")
+                require_business_right(connection, "can_change_profile_photo", "can_edit_profile_photo")
                 raw, mime, ext = decode_data_url(changes["photo"])
                 await telegram_upload(
                     "setBusinessAccountProfilePhoto",
@@ -415,11 +415,51 @@ async def api(request: Request):
         )
         return {"ok": True}
 
-    if action in {"channel", "dialogs", "messages", "send"}:
-        raise HTTPException(501, "Эта функция пока не подключена к Telegram API. Изменение профиля и аватарки уже обрабатывается отдельно.")
+    if action == "channel":
+        channel = str(body.get("channel", "")).strip()
+        if not channel:
+            raise HTTPException(400, "Укажите публичный канал по @username.")
+        chat_id = channel
+        done, errors = [], []
+        title = str(body.get("title", "")).strip()
+        about = str(body.get("about", "")).strip()
+        if title:
+            try:
+                await telegram_call("setChatTitle", {"chat_id": chat_id, "title": title})
+                done.append("title")
+            except Exception as e:
+                errors.append("Название: " + str(e))
+        if about:
+            try:
+                await telegram_call("setChatDescription", {"chat_id": chat_id, "description": about})
+                done.append("about")
+            except Exception as e:
+                errors.append("Описание: " + str(e))
+        if body.get("photo"):
+            try:
+                raw, mime, ext = decode_data_url(body["photo"])
+                await telegram_upload("setChatPhoto", {"chat_id": chat_id}, "photo", raw, mime, "channel." + ext)
+                done.append("photo")
+            except Exception as e:
+                errors.append("Фото канала: " + str(e))
+        if not done and not errors:
+            raise HTTPException(400, "Нет изменений для сохранения.")
+        return {"done": done, "errors": errors}
+
+    if action in {"dialogs", "messages", "send"}:
+        raise HTTPException(501, "Чтение личных диалогов пока не поддерживается Telegram Bot API. Этот раздел не влияет на работу профиля.")
 
 
     raise HTTPException(400, "Неизвестная команда приложения.")
+
+
+@app.exception_handler(Exception)
+async def unexpected_exception_handler(request: Request, exc: Exception):
+    log.exception("Unhandled server error on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"error": "Внутренняя ошибка сервера. Подробности записаны в лог сервера.", "detail": "Internal server error"},
+    )
 
 
 @app.exception_handler(HTTPException)
